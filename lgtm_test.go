@@ -7,10 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v2/lexers"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
@@ -129,6 +132,98 @@ func TestHighlightedKeepsEachLineAligned(t *testing.T) {
 		if got := ansi.Strip(hl[i]); got != want {
 			t.Errorf("line %d: got %q, want %q", i, got, want)
 		}
+	}
+}
+
+func TestRefineTokensAddsDetailToCoarseLexers(t *testing.T) {
+	src := "var e = QueryOver.Of<Entry>().Where(x => x.Id == 1 && a < b && c > (d)); var s = new Builder();\n"
+	toks, err := tokenise(chroma.Coalesce(lexers.Match("a.cs")), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]chroma.TokenType{}
+	for _, tok := range toks {
+		got[tok.Value] = tok.Type
+	}
+	want := map[string]chroma.TokenType{
+		"QueryOver": chroma.NameClass, "Of": chroma.NameFunction, "Entry": chroma.NameClass,
+		"Where": chroma.NameFunction, "Id": chroma.NameProperty, "==": chroma.Operator,
+		"=>": chroma.Operator, "&&": chroma.Operator, "c": chroma.Name, "Builder": chroma.NameClass,
+	}
+	for v, typ := range want {
+		if got[v] != typ {
+			t.Errorf("%q: got %s, want %s", v, got[v], typ)
+		}
+	}
+
+	toks, _ = tokenise(chroma.Coalesce(lexers.Match("a.go")), "x := strings.Builder{}\n")
+	for _, tok := range toks {
+		if tok.Value == "Builder" && tok.Type == chroma.NameClass {
+			t.Error("Go has no PascalCase-type convention")
+		}
+	}
+}
+
+func TestVueHighlighting(t *testing.T) {
+	types := func(src string) map[string]chroma.TokenType {
+		toks, err := tokenise(chroma.Coalesce(matchLexer("App.vue")), src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var joined strings.Builder
+		got := map[string]chroma.TokenType{}
+		for _, tok := range toks {
+			joined.WriteString(tok.Value)
+			got[strings.TrimSpace(tok.Value)] = tok.Type
+		}
+		if joined.String() != src {
+			t.Fatalf("tokens don't reproduce the source:\n%q\n%q", joined.String(), src)
+		}
+		return got
+	}
+	check := func(got map[string]chroma.TokenType, want map[string]chroma.TokenType) {
+		t.Helper()
+		for v, typ := range want {
+			if got[v] != typ {
+				t.Errorf("%q: got %s, want %s", v, got[v], typ)
+			}
+		}
+	}
+
+	check(types(`<template>
+  <div :class="{ active: isOn }" @click.stop="save(item)">{{ user.name }}</div>
+</template>
+<script setup lang="ts">
+const store = useStore()
+</script>
+<style lang="scss">
+.btn { color: red; }
+</style>
+`), map[string]chroma.TokenType{
+		"div": chroma.NameTag, "@click.stop": chroma.NameAttribute, "isOn": chroma.NameOther,
+		"save": chroma.NameFunction, "name": chroma.NameProperty, "</": chroma.Punctuation,
+		"useStore": chroma.NameFunction, ".btn": chroma.NameClass,
+	})
+
+	// A hunk starting inside a multi-line tag, and one inside <script>.
+	check(types("    :label=\"user.name\"\n  />\n"), map[string]chroma.TokenType{
+		":label": chroma.NameAttribute, "name": chroma.NameProperty, "/>": chroma.Punctuation,
+	})
+	check(types("  return a.b(c)\n}\n</script>\n"), map[string]chroma.TokenType{
+		"return": chroma.Keyword, "b": chroma.NameFunction,
+	})
+}
+
+func TestRefineTokensKeepsMarkupTagsAsPunctuation(t *testing.T) {
+	toks, _ := tokenise(chroma.Coalesce(lexers.Match("a.tsx")), "return <Foo bar={a > b}>{y}</Foo> && x < y\n")
+	var ops []string
+	for _, tok := range toks {
+		if tok.Type == chroma.Operator {
+			ops = append(ops, tok.Value)
+		}
+	}
+	if want := []string{"=", ">", "&&", "<"}; !slices.Equal(ops, want) {
+		t.Errorf("operators %q, want %q", ops, want)
 	}
 }
 
