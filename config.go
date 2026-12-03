@@ -23,10 +23,11 @@ type config struct {
 	Query         string        `yaml:"query"`
 	Mine          bool          `yaml:"mine"`
 	Theme         string        `yaml:"theme"`
+	Images        string        `yaml:"images"`
 }
 
 func defaultConfig() config {
-	return config{Notifications: true, Interval: time.Minute, Query: defaultQuery, Mine: true, Theme: "catppuccin-mocha"}
+	return config{Notifications: true, Interval: time.Minute, Query: defaultQuery, Mine: true, Theme: "catppuccin-mocha", Images: "auto"}
 }
 
 // configPath is $LGTM_CONFIG, else config.yml in $XDG_CONFIG_HOME/lgtm,
@@ -67,6 +68,16 @@ func loadConfig(path string) (config, error) {
 		return defaultConfig(), fmt.Errorf("%s: interval must be positive, e.g. 2m", path)
 	}
 	return c, nil
+}
+
+// checkImages validates how pictures are drawn: auto (kitty graphics when the
+// terminal supports them, else half blocks), kitty or blocks.
+func checkImages(mode string) error {
+	switch mode {
+	case "auto", "kitty", "blocks":
+		return nil
+	}
+	return fmt.Errorf("unknown images setting %q, choose auto, kitty or blocks", mode)
 }
 
 // checkTheme reports an unknown syntax theme, listing the valid ones; chroma

@@ -36,6 +36,7 @@ func main() {
 	query := flag.String("query", cfg.Query, "extra `gh search prs` flags selecting the PRs to watch")
 	mine := flag.Bool("mine", cfg.Mine, "also list your own open PRs")
 	theme := flag.String("theme", cfg.Theme, "chroma syntax theme for diffs, e.g. dracula, github-dark, tokyonight-night, monokai")
+	images := flag.String("images", cfg.Images, "how to draw changed images: auto, kitty (graphics protocol) or blocks")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage:\n  lgtm [flags]        interactive TUI\n  lgtm [flags] check  poll once, notify about new review requests, exit (run it from launchd, systemd or Task Scheduler)\n\nFlags:\n")
 		flag.PrintDefaults()
@@ -52,6 +53,10 @@ func main() {
 		os.Exit(2)
 	}
 	syntaxTheme = styles.Get(*theme)
+	if err := checkImages(*images); err != nil {
+		fmt.Fprintln(os.Stderr, "lgtm:", err)
+		os.Exit(2)
+	}
 
 	if flag.Arg(0) == "check" {
 		if err := check(*query); err != nil {
@@ -65,8 +70,16 @@ func main() {
 		os.Exit(2)
 	}
 
-	p := tea.NewProgram(newModel(*interval, *query, *mine), tea.WithAltScreen(), tea.WithReportFocus())
+	out := &termOutput{File: os.Stdout}
+	m := newModel(*interval, *query, *mine)
+	if supportsKitty(*images) {
+		m.kitty = newKitty(out)
+	}
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithReportFocus(), tea.WithOutput(out))
 	final, err := p.Run()
+	if m.kitty != nil {
+		m.kitty.close(out)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

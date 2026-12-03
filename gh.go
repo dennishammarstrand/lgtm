@@ -38,7 +38,8 @@ func (p PR) Ref() string { return fmt.Sprintf("%s#%d", p.Repository.NameWithOwne
 
 type FileDiff struct {
 	Path       string
-	Status     byte // A added, D deleted, R renamed, M modified
+	OldPath    string // the path before a rename; otherwise Path
+	Status     byte   // A added, D deleted, R renamed, M modified
 	Lines      []string
 	Add, Del   int
 	firstHunk  int
@@ -206,6 +207,7 @@ func parseDiff(s string) []*FileDiff {
 			cur = &FileDiff{firstHunk: -1, Status: 'M'}
 			if i := strings.LastIndex(line, " b/"); i >= 0 {
 				cur.Path = line[i+3:]
+				cur.OldPath = strings.TrimPrefix(line[len("diff --git "):i], "a/")
 			}
 			files = append(files, cur)
 		}
@@ -221,8 +223,8 @@ func parseDiff(s string) []*FileDiff {
 			cur.Status = 'A'
 		case cur.firstHunk < 0 && strings.HasPrefix(line, "deleted file mode"):
 			cur.Status = 'D'
-		case cur.firstHunk < 0 && strings.HasPrefix(line, "rename from"):
-			cur.Status = 'R'
+		case cur.firstHunk < 0 && strings.HasPrefix(line, "rename from "):
+			cur.Status, cur.OldPath = 'R', line[len("rename from "):]
 		case cur.firstHunk < 0 && (strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "--- ")):
 		case strings.HasPrefix(line, "@@"):
 			if cur.firstHunk < 0 {

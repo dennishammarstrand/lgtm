@@ -111,6 +111,14 @@ type model struct {
 	status    string
 	statusErr bool
 
+	images       map[string]*imagePair // by PR URL, head and path
+	imageOrder   []string              // image keys, oldest first
+	imageChanges bool                  // show changed pixels instead of before | after
+	imageWait    string                // image key waiting for imageDelay before loading
+	mergeBases   map[string]*mergeBase // by PR URL and head
+	cell         cellSize
+	kitty        *kittyState // nil when pictures are drawn with half blocks
+
 	latestVersion   string
 	versionChecked  time.Time
 	versionChecking bool
@@ -151,6 +159,7 @@ func newModel(interval time.Duration, query string, showMine bool) model {
 	st, _ := loadState()
 	return model{side: 'R', interval: interval, query: query, showMine: showMine, diffs: map[string]*diffEntry{}, st: st,
 		collapsed: map[string]bool{}, selected: map[string]bool{}, split: st.SplitDiff, wrap: !st.NoWrap, fetching: true,
+		images: map[string]*imagePair{}, mergeBases: map[string]*mergeBase{}, cell: terminalCellSize(),
 		latestVersion: st.LatestVersion, versionChecked: st.VersionChecked}
 }
 
@@ -389,13 +398,34 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// which then flickers as the screen redraws; keep re-hiding it.
 		cmd = tea.Batch(cmd, tea.HideCursor)
 	}
+	if nm, ok := next.(model); ok {
+		cmd = tea.Batch(cmd, nm.waitForImage())
+		nm.syncKitty()
+		next = nm
+	}
 	return next, cmd
+}
+
+// syncKitty sends the terminal the pictures the view is about to show.
+func (m *model) syncKitty() {
+	if m.kitty == nil || m.width == 0 || m.help || m.modal != nil || m.picker != nil {
+		return
+	}
+	_, key := m.selectedImage()
+	pair := m.images[key]
+	if pair == nil || !pair.loaded {
+		return
+	}
+	_, _, diffW := m.columnWidths()
+	_, panels := m.imageLayout(key, pair, diffW-4, m.listRows())
+	m.kitty.sync(panels)
 }
 
 func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.cell = terminalCellSize()
 		if m.modal != nil {
 			m.modal.ta.SetWidth(m.modalWidth() - 4)
 		}
@@ -466,6 +496,25 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.focus = focusFiles
 		}
 		m.clampDiff()
+		return m, nil
+
+	case imageWaitMsg:
+		if m.imageWait == msg.key {
+			m.imageWait = ""
+		}
+		if _, key := m.selectedImage(); key == msg.key {
+			return m, m.ensureImage()
+		}
+		return m, nil
+
+	case imageMsg:
+		m.applyImages(msg)
+		return m, nil
+
+	case imageOpenedMsg:
+		if msg.err != nil {
+			m.setStatus(msg.err.Error(), true)
+		}
 		return m, nil
 
 	case reviewDoneMsg:
@@ -867,6 +916,12 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			p, cmd := newReviewerPicker(targets, m.modalWidth())
 			m.picker = p
 			return m, cmd
+		}
+	}
+
+	if f, k := m.selectedImage(); f != nil {
+		if next, cmd, ok := m.imageKey(key, f, k); ok {
+			return next, cmd
 		}
 	}
 
@@ -1472,7 +1527,14 @@ func (m model) viewFooter() string {
 		hints = "j/k thread · enter reply · ctrl+d/u scroll · l files · h back"
 	case focusFiles:
 		hints = "j/k move · J/K scroll diff · space fold · l diff · h back"
+		if f, _ := m.selectedImage(); f != nil {
+			hints = "j/k move · v changes · O open images · space fold · h back"
+		}
 	case focusDiff:
+		if f, _ := m.selectedImage(); f != nil {
+			hints = "v before|after or changes · O open images · J/K file · h back · a approve · x changes"
+			return m.footerLine(dimStyle.Render(hints + " · ? help"))
+		}
 		if m.visual {
 			hints = "VISUAL · j/k extend · c comment · S suggest · esc cancel"
 			return m.footerLine(selStyle.Render(hints))
@@ -1732,6 +1794,9 @@ func (m model) viewFiles(w, h int) string {
 }
 
 func (m model) viewDiff(w, h int) string {
+	if f, key := m.selectedImage(); f != nil {
+		return m.viewImage(f, key, w, h)
+	}
 	d := m.selectedDoc()
 	if d == nil {
 		return box("Diff", nil, w, h, m.focus == focusDiff, scroll{})
@@ -1900,6 +1965,8 @@ func (m model) viewHelp() string {
 		{"enter", "open the thread on this line in the comments pane"},
 		{"tab", "comment on the old / new side (side-by-side)"},
 		{"a / x", "submit the review, with all draft comments"},
+		{"v", "images: before | after, or the changed pixels in red"},
+		{"O", "open the image's before and after in your image viewer"},
 		{"o", "open PR in browser"},
 		{"", ""},
 		{"r", "refresh now"},

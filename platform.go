@@ -37,6 +37,26 @@ func openURL(url string) {
 	default:
 		cmd = exec.Command("xdg-open", url)
 	}
+	start(cmd)
+}
+
+// openFiles opens files lgtm wrote itself (image previews) in their default apps.
+func openFiles(paths []string) {
+	switch runtime.GOOS {
+	case "darwin":
+		start(exec.Command("open", paths...))
+	case "windows":
+		for _, p := range paths {
+			start(exec.Command("rundll32", "url.dll,FileProtocolHandler", p))
+		}
+	default:
+		for _, p := range paths {
+			start(exec.Command("xdg-open", p))
+		}
+	}
+}
+
+func start(cmd *exec.Cmd) {
 	if cmd.Start() == nil {
 		go func() { _ = cmd.Wait() }()
 	}

@@ -65,6 +65,7 @@ interval: 1m                    # how often to check for changes
 query: "--review-requested=@me" # extra `gh search prs` flags selecting the PRs to watch
 mine: true                      # also list your own open PRs
 theme: catppuccin-mocha         # syntax theme for diffs
+images: auto                    # how to draw changed images: auto, kitty or blocks
 ```
 
 Flags override the file. `lgtm check` uses it too, and `lgtm -help` shows where lgtm looks for it.
@@ -92,6 +93,8 @@ Two screens of two panes: **PRs | Comments**, then **Files | Diff**. `l` goes PR
 | `S` | in the diff: suggest a change (pre-filled GitHub suggestion block) |
 | `D` | in the diff: delete the draft comment on the cursor line |
 | `tab` | in side-by-side: comment on the old or the new side |
+| `v` | on an image: before and after side by side, or the changed pixels in red |
+| `O` | on an image: open its before and after in your image viewer |
 | `a` / `c` / `x` | approve / comment / request changes (`ctrl+s` submits). With a selection they act on all selected PRs at once; any that fail stay selected for a retry |
 | `space` / `*` | in the PR list: select a PR / every review request with the same title (e.g. one change across many repos); `esc` clears |
 | `R` | request reviewers: suggestions, or search people/teams; `tab` selects, `ctrl+s` requests. Re-requests reviewers who already reviewed; `Copilot` requests a Copilot review. With a selection it requests the chosen reviewers on every selected PR (suggestions and search cover all their repos) |
@@ -112,6 +115,12 @@ The Comments pane shows the selected PR's inline review threads (with a few line
 In the diff, `j`/`k` move a line cursor. `V` selects lines, and `c` comments on them. Comments go into a **draft review**: drafts are kept locally (they survive a restart), show as `✎` notes under their lines and as `✎ N drafts` in the PR list. `a`/`x` (or `c` from the other panes) submit the review with all drafts in one go. Existing review threads show as `💬` notes under their lines; `enter` opens the thread in the Comments pane to read and reply.
 
 Diffs are syntax highlighted, and within a changed line the exact words that changed get a stronger background.
+
+## Image diffs
+
+Changed images (PNG, JPEG and GIF, such as Playwright snapshots) are shown as pictures instead of "Binary files differ": before and after side by side, with their sizes and how many pixels changed. `v` switches to a single picture with the changed pixels in red over a faded copy, like Playwright's diff images. `O` opens both versions in your image viewer.
+
+In terminals that support the [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) with Unicode placeholders, such as kitty and Ghostty, the pictures are sharp. Elsewhere they're drawn with half-block characters, two pixels per cell, which is blurry but shows what changed. `images: auto` asks the terminal at startup; set `kitty` or `blocks` to force one (`-images` does the same for one run). Inside tmux, pictures always use half blocks.
 
 GitHub removes the review request as soon as you submit any review, including a comment. lgtm keeps such PRs in the list, marked `💬 commented` or `✗ changes requested`, until you approve them or they are merged or closed. If the author removes you as a reviewer before you've reviewed, the PR is dropped.
 

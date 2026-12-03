@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,6 +22,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
+	"github.com/muesli/termenv"
 )
 
 const sampleDiff = `diff --git a/src/a.go b/src/a.go
@@ -1050,5 +1056,164 @@ func TestUnknownThemeListsTheValidOnes(t *testing.T) {
 	}
 	if err := checkTheme("drakula"); err == nil || !strings.Contains(err.Error(), "dracula") {
 		t.Errorf("a misspelled theme should be an error listing the themes, got %v", err)
+	}
+}
+
+const imageDiffText = `diff --git a/snaps/old.png b/snaps/login.png
+similarity index 80%
+rename from snaps/old.png
+rename to snaps/login.png
+index 16065cdf7a1e..173149106268 100644
+Binary files a/snaps/old.png and b/snaps/login.png differ
+`
+
+func solidImage(w, h int, c color.NRGBA) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for i := 0; i < len(img.Pix); i += 4 {
+		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = c.R, c.G, c.B, c.A
+	}
+	return img
+}
+
+func TestParseDiffFindsChangedImages(t *testing.T) {
+	f := parseDiff(imageDiffText)[0]
+	if !isImage(f) || f.Path != "snaps/login.png" || f.OldPath != "snaps/old.png" || f.Status != 'R' {
+		t.Errorf("got image=%v path=%q old=%q status=%c", isImage(f), f.Path, f.OldPath, f.Status)
+	}
+	if isImage(parseDiff(sampleDiff)[0]) {
+		t.Error("a text diff is not an image")
+	}
+}
+
+func TestDiffImagesMarksChangedPixels(t *testing.T) {
+	white := color.NRGBA{255, 255, 255, 255}
+	a, b := solidImage(100, 100, white), solidImage(100, 110, white)
+	b.SetNRGBA(42, 17, color.NRGBA{0, 0, 0, 255})
+	b.SetNRGBA(10, 10, color.NRGBA{250, 250, 250, 255}) // below the noise threshold
+	d := diffImages(a, b)
+	if want := 1 + 100*10; d.changed != want {
+		t.Errorf("changed %d pixels, want %d (one pixel plus the added rows)", d.changed, want)
+	}
+	// A single changed pixel must survive heavy downscaling.
+	colorProfile = termenv.TrueColor
+	lines := blockLines(d.img, d.mask, 10, 5)
+	if !strings.Contains(lines[0], ";2;255;0;0m") {
+		t.Errorf("the changed pixel's cell should be red: %q", lines[0])
+	}
+}
+
+func TestFitCellsKeepsAspectRatio(t *testing.T) {
+	cell := cellSize{8, 16}
+	for _, c := range []struct{ w, h, maxC, maxR, cols, rows int }{
+		{1280, 720, 100, 100, 100, 29}, // width-bound
+		{1280, 720, 100, 10, 36, 10},   // height-bound
+		{80, 32, 100, 100, 10, 2},      // never enlarged past natural size
+	} {
+		if cols, rows := fitCells(c.w, c.h, c.maxC, c.maxR, cell); cols != c.cols || rows != c.rows {
+			t.Errorf("%d×%d in %d×%d: got %d×%d cells, want %d×%d", c.w, c.h, c.maxC, c.maxR, cols, rows, c.cols, c.rows)
+		}
+	}
+}
+
+func TestImageViewWithKittyPlaceholders(t *testing.T) {
+	m := newModel(time.Minute, "", false)
+	m.width, m.height, m.focus, m.cell = 160, 40, focusDiff, cellSize{8, 16}
+	pr := PR{URL: "https://github.com/o/r/pull/1", Number: 1}
+	m.prs = []PR{pr}
+	m.diffs[pr.URL] = &diffEntry{files: parseDiff(imageDiffText), head: strings.Repeat("a", 40)}
+	m.fileCur = 1
+	f, key := m.selectedImage()
+	if f == nil {
+		t.Fatal("the image file should be selected")
+	}
+	white := color.NRGBA{255, 255, 255, 255}
+	m.images[key] = &imagePair{loaded: true,
+		before: &imageSide{img: solidImage(400, 200, white)}, after: &imageSide{img: solidImage(400, 240, white)}}
+	var sent strings.Builder
+	m.kitty = newKitty(&sent)
+	m.syncKitty()
+	m.kitty.close(io.Discard)
+
+	_, _, diffW := m.columnWidths()
+	view := m.viewDiff(diffW, m.bodyHeight())
+	if displaySafe(view) != view {
+		t.Error("displaySafe must leave placeholder cells alone")
+	}
+	for i, l := range strings.Split(view, "\n") {
+		if w := ansi.StringWidth(l); w != diffW {
+			t.Fatalf("line %d is %d wide, want %d", i, w, diffW)
+		}
+	}
+	if n := strings.Count(view, "\U0010EEEE"); n == 0 {
+		t.Error("expected placeholder cells")
+	}
+	if c := strings.Count(sent.String(), "a=t,f=100"); c != 2 {
+		t.Errorf("transmitted %d images, want before and after", c)
+	}
+	if !strings.Contains(sent.String(), "a=p,U=1") {
+		t.Error("expected virtual placements")
+	}
+
+	m.kitty = nil // closed; the changes view falls back to half blocks
+	nm, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("v")})
+	if m = nm.(model); !m.imageChanges || !strings.Contains(ansi.Strip(m.viewDiff(diffW, m.bodyHeight())), "Changes") {
+		t.Error("v should switch to the changes view")
+	}
+}
+
+func TestKittyTransmitAndReply(t *testing.T) {
+	data := bytes.Repeat([]byte{1, 2, 3}, 5000) // several 4096-byte base64 chunks
+	out := kittyTransmit(7, data)
+	var enc strings.Builder
+	parts := strings.Split(strings.TrimSuffix(out, "\x1b\\"), "\x1b\\")
+	for i, p := range parts {
+		ctrl, payload, _ := strings.Cut(strings.TrimPrefix(p, "\x1b_G"), ";")
+		if last := i == len(parts)-1; strings.Contains(ctrl, "m=1") == last {
+			t.Errorf("chunk %d: %q", i, ctrl)
+		}
+		enc.WriteString(payload)
+	}
+	if got, _ := base64.StdEncoding.DecodeString(enc.String()); !bytes.Equal(got, data) {
+		t.Error("chunks don't reassemble to the data")
+	}
+	if done, ok := kittyReply([]byte("\x1b_Gi=31;OK\x1b\\\x1b[?62;22c")); !done || !ok {
+		t.Error("OK then device attributes means supported")
+	}
+	if done, ok := kittyReply([]byte("\x1b[?1;2c")); !done || ok {
+		t.Error("only device attributes means unsupported")
+	}
+}
+
+func TestImageLoadingWaitsAndStaysBounded(t *testing.T) {
+	m := newModel(time.Minute, "", false)
+	m.width, m.height, m.focus = 160, 40, focusFiles
+	pr := PR{URL: "https://github.com/o/r/pull/1", Number: 1}
+	m.prs = []PR{pr}
+	m.diffs[pr.URL] = &diffEntry{files: parseDiff(imageDiffText), head: strings.Repeat("a", 40)}
+	nm, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
+	m = nm.(model)
+	_, key := m.selectedImage()
+	if key == "" || m.images[key] != nil || cmd == nil {
+		t.Fatal("selecting an image should wait before loading it")
+	}
+	nm, _ = m.Update(imageWaitMsg{key})
+	if m = nm.(model); m.images[key] == nil {
+		t.Fatal("the image should load once it stayed selected")
+	}
+
+	// Loaded pictures beyond the memory budget are dropped, oldest first, but
+	// never the one on screen.
+	old := []string{"old0", "old1", "old2", "old3"}
+	for _, k := range old {
+		m.images[k] = &imagePair{loaded: true, size: keptImageBytes / 3}
+	}
+	m.imageOrder = append(old, m.imageOrder...)
+	m.applyImages(imageMsg{key: key, pair: &imagePair{loaded: true, size: keptImageBytes / 3,
+		err: errors.New("bad \x1b]0;pwned\x07 file")}})
+	if m.images[key] == nil || len(m.images) != 3 || m.images["old3"] == nil || m.images["old1"] != nil {
+		t.Errorf("kept %v", m.imageOrder)
+	}
+	if view := m.viewDiff(80, 20); strings.Contains(view, "\x1b]0;") {
+		t.Error("error text must be cleaned before it's shown")
 	}
 }
