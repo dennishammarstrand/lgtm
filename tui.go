@@ -328,8 +328,14 @@ func (m model) commentsWidth() int {
 	return 0
 }
 
-// prListWidth gives the PR list 70% of the PRs | Comments screen.
-func (m model) prListWidth() int { return m.width * 70 / 100 }
+// prListWidth gives the PR list 70% of the PRs | Comments screen, or half of it
+// while you're reading the comments.
+func (m model) prListWidth() int {
+	if m.focus == focusComments {
+		return m.width / 2
+	}
+	return m.width * 70 / 100
+}
 
 // panRange returns the longest line and the visible text width, for clamping pan.
 func (m *model) panRange(d *diffDoc, diffW int) (longest, visW int) {

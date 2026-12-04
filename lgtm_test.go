@@ -1217,3 +1217,15 @@ func TestImageLoadingWaitsAndStaysBounded(t *testing.T) {
 		t.Error("error text must be cleaned before it's shown")
 	}
 }
+
+func TestCommentsPaneWidensWhenFocused(t *testing.T) {
+	m := newModel(time.Minute, "", false)
+	m.width = 200
+	if got := m.commentsWidth(); got != 60 {
+		t.Errorf("with the PR list focused the comments get 30%%, got %d", got)
+	}
+	m.focus = focusComments
+	if prW, _, _ := m.columnWidths(); prW != 100 || m.commentsWidth() != 100 {
+		t.Errorf("focused comments should split 50/50, got %d | %d", prW, m.commentsWidth())
+	}
+}
