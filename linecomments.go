@@ -328,8 +328,9 @@ func clearDrafts(urls []string) *state {
 	return st
 }
 
-// rowNotes are the one-line notes shown under a diff row for the review threads
-// and draft comments that end on it.
+// rowNotes are the notes shown under a diff row for the review threads and draft
+// comments that end on it. They wrap; in side-by-side view each sits in the
+// column of the side it's on.
 func (m *model) rowNotes(d *diffDoc, r, width int) []string {
 	fi, anchors := m.rowAnchors(d, r)
 	if len(anchors) == 0 {
@@ -348,8 +349,11 @@ func (m *model) rowNotes(d *diffDoc, r, width int) []string {
 		}
 		return false
 	}
-	var out []string
-	note := func(s string) { out = append(out, "   "+ansi.Truncate(s, max(width-3, 1), "…")) }
+	type note struct {
+		side, text string
+		style      lipgloss.Style
+	}
+	var notes []note
 	if c := m.convs[pr.URL]; c != nil {
 		for _, t := range c.Threads {
 			if t.ID == "" || t.Outdated || t.Path != path || !at(t.Side, t.Line) {
@@ -364,15 +368,49 @@ func (m *model) rowNotes(d *diffDoc, r, width int) []string {
 			if t.Resolved {
 				st, s = dimStyle, s+"  ✓ resolved"
 			}
-			note(st.Render(s))
+			notes = append(notes, note{t.Side, s, st})
 		}
 	}
 	for _, dr := range m.st.Drafts[pr.URL] {
 		if dr.Path == path && at(dr.Side, dr.Line) {
-			note(newStyle.Render("✎ draft: " + firstLine(dr.Body)))
+			notes = append(notes, note{dr.Side, "✎ draft: " + firstLine(dr.Body), newStyle})
+		}
+	}
+	var out []string
+	if !m.split {
+		for _, n := range notes {
+			for _, l := range wrapNote(n.text, max(width-3, 1)) {
+				out = append(out, "   "+n.style.Render(l))
+			}
+		}
+		return out
+	}
+	numW, textW := d.files[fi].Split().layout(width)
+	indent := strings.Repeat(" ", numW+1) // lines up with the code
+	blank := strings.Repeat(" ", numW+1+textW)
+	sep := dimStyle.Render("│")
+	for _, n := range notes {
+		for _, l := range wrapNote(n.text, textW) {
+			if n.side == "LEFT" {
+				out = append(out, indent+n.style.Render(l)+strings.Repeat(" ", max(textW-ansi.StringWidth(l), 0))+sep+blank)
+			} else {
+				out = append(out, blank+sep+indent+n.style.Render(l))
+			}
 		}
 	}
 	return out
+}
+
+// Notes wrap onto at most this many lines; enter opens the whole thread.
+const maxNoteLines = 4
+
+func wrapNote(s string, w int) []string {
+	lines := strings.Split(ansi.Wrap(s, w, ""), "\n")
+	if len(lines) > maxNoteLines {
+		lines = lines[:maxNoteLines]
+		lines[maxNoteLines-1] = ansi.Truncate(lines[maxNoteLines-1], max(w-1, 0), "") + "…"
+	}
+	return lines
 }
 
 func firstLine(body string) string {

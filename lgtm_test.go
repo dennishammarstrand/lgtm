@@ -811,6 +811,27 @@ func TestReviewThreadsShowUnderTheirLineAndOpenOnEnter(t *testing.T) {
 	if len(m.rowNotes(d, 2, 100)) != 0 {
 		t.Error("a RIGHT-side thread must not show on the removed (old) line 2")
 	}
+
+	m.convs["u"].Threads[1].Comments[0].Body = "This master event is logged before every internal commit in the loop, so it shows up twice."
+	wrapped := m.rowNotes(d, 3, 40)
+	if len(wrapped) < 2 || !strings.Contains(ansi.Strip(strings.Join(wrapped, " ")), "shows up twice.") {
+		t.Errorf("long notes should wrap, not be cut: %q", wrapped)
+	}
+	for _, l := range wrapped {
+		if ansi.StringWidth(l) > 40 {
+			t.Errorf("note line wider than the pane: %q", l)
+		}
+	}
+	m.split = true
+	d = m.selectedDoc()
+	for _, l := range m.rowNotes(d, 2, 100) { // the -x / +x pair in side-by-side
+		left, right, _ := strings.Cut(ansi.Strip(l), "│")
+		if strings.TrimSpace(left) != "" || strings.TrimSpace(right) == "" {
+			t.Errorf("a new-side note belongs in the right column: %q", ansi.Strip(l))
+		}
+	}
+	m.split = false
+	d = m.selectedDoc()
 	m.cursor = 3
 	nm, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m = nm.(model)
