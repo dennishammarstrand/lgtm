@@ -80,7 +80,8 @@ Two screens of two panes: **PRs | Comments**, then **Files | Diff**. `l` goes PR
 | --- | --- |
 | `j` / `k` | down / up (moves the line cursor in the diff) |
 | `l` / `enter` | go deeper; in the diff with wrap off, pan right |
-| `h` / `esc` | go back; in the diff, `h` pans left first, then goes back |
+| `h` | go back; in the diff, `h` pans left first, then goes back |
+| `esc` | jump straight back to the PR list (in the diff, cancels a `V` selection first) |
 | `gg` / `G`, `ctrl+d` / `ctrl+u` | top / bottom, half page |
 | `space` | fold / unfold a directory in the file tree |
 | `J` / `K` | next / previous file while in the diff; in the file tree, scroll the diff |
@@ -88,6 +89,7 @@ Two screens of two panes: **PRs | Comments**, then **Files | Diff**. `l` goes PR
 | `s` | toggle side-by-side / unified diff (remembered between runs) |
 | `w` | toggle line wrapping (remembered); with wrap off, `h`/`l` pan |
 | `enter` | in Comments: reply to the selected thread (inline threads get a threaded reply, the PR conversation a new comment) |
+| `z` / `Z` | in Comments: resolved threads are folded to one line; `z` unfolds / folds the selected one, `Z` all of them |
 | `V` | in the diff: select lines (stays within one hunk, like GitHub); `esc` cancels |
 | `c` / `i` | in the diff: comment on the cursor line or selection. `ctrl+s` adds it to your draft review, `ctrl+o` posts it right away. On a line with a draft it edits the draft |
 | `S` | in the diff: suggest a change (pre-filled GitHub suggestion block) |

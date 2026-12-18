@@ -95,11 +95,15 @@ type model struct {
 	// entered, so they don't vanish the moment you look.
 	convSeenURL string
 	convSeenAt  time.Time
-	picker      *reviewerPicker
-	help        bool
-	pendG       bool
-	width       int
-	height      int
+	// Resolved threads are folded unless showResolved (Z) is flipped for them
+	// one by one in unfolded (z), keyed by thread ID.
+	showResolved bool
+	unfolded     map[string]bool
+	picker       *reviewerPicker
+	help         bool
+	pendG        bool
+	width        int
+	height       int
 
 	fetching  bool
 	fetchErr  error
@@ -925,6 +929,12 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	if key == "esc" && m.focus != focusPRs && !(m.focus == focusDiff && m.visual) {
+		m.focus, m.visual = focusPRs, false
+		m.convSeenURL = "" // back in the list, the replies count as read
+		return m, nil
+	}
+
 	if f, k := m.selectedImage(); f != nil {
 		if next, cmd, ok := m.imageKey(key, f, k); ok {
 			return next, cmd
@@ -953,14 +963,19 @@ func (m *model) enterComments() {
 	if m.convSeenURL != pr.URL {
 		m.convSeenURL, m.convSeenAt = pr.URL, m.st.ReplySeen[pr.URL]
 		// Start at the first thread with an unread reply.
-		if c := m.convs[pr.URL]; c != nil && c.unseen(m.convSeenAt) > 0 {
-			_, starts := c.render(m.commentsWidth()-4, 0, m.convSeenAt)
+		if c := m.convs[pr.URL]; c != nil && c.unseen(m.convSeenAt) > 0 && m.convCur == 0 && m.convY == 0 {
+			first := -1
 			for ti, t := range c.Threads {
 				for i, r := range c.isReply(t) {
-					if r && t.Comments[i].CreatedAt.After(m.convSeenAt) && m.convCur == 0 && m.convY == 0 {
-						m.convCur, m.convY = ti, starts[ti]
+					if r && t.Comments[i].CreatedAt.After(m.convSeenAt) && first < 0 {
+						first = ti
 					}
 				}
+			}
+			if first >= 0 {
+				m.unfold(c.Threads[first])
+				_, starts := m.renderConv(c, m.commentsWidth()-4, 0, m.convSeenAt)
+				m.convCur, m.convY = first, starts[first]
 			}
 		}
 	}
@@ -979,13 +994,51 @@ func (m *model) seenFor(url string) time.Time {
 	return m.st.ReplySeen[url]
 }
 
+// folded reports whether a thread shows as a single line in the comments pane.
+func (m *model) folded(t thread) bool {
+	return t.Resolved && m.showResolved == m.unfolded[t.ID]
+}
+
+func (m *model) unfold(t thread) {
+	if m.folded(t) {
+		m.toggleFold(t)
+	}
+}
+
+func (m *model) toggleFold(t thread) {
+	if !t.Resolved {
+		return
+	}
+	if m.unfolded == nil {
+		m.unfolded = map[string]bool{}
+	}
+	m.unfolded[t.ID] = !m.unfolded[t.ID]
+}
+
+func (m *model) renderConv(c *conversation, width, cur int, seen time.Time) ([]string, []int) {
+	return c.render(width, cur, seen, m.folded)
+}
+
 func (m model) keyComments(key string) (tea.Model, tea.Cmd) {
 	pr, _ := m.selectedPR()
 	c := m.convs[pr.URL]
+	if c != nil && (key == "z" || key == "Z") {
+		if key == "Z" {
+			m.showResolved, m.unfolded = !m.showResolved, nil
+		} else if m.convCur < len(c.Threads) {
+			m.toggleFold(c.Threads[m.convCur])
+		}
+		// Keep the selected thread at the top after its height changed.
+		lines, starts := m.renderConv(c, m.commentsWidth()-4, m.convCur, time.Time{})
+		if m.convCur < len(starts) {
+			m.convY = max(min(starts[m.convCur], len(lines)-m.listRows()), 0)
+		}
+		return m, nil
+	}
 	var starts []int
 	total := 0
 	if c != nil {
-		lines, s := c.render(m.commentsWidth()-4, m.convCur, time.Time{})
+		lines, s := m.renderConv(c, m.commentsWidth()-4, m.convCur, time.Time{})
 		starts, total = s, len(lines)
 	}
 	rows := m.listRows()
@@ -1016,7 +1069,7 @@ func (m model) keyComments(key string) (tea.Model, tea.Cmd) {
 	case "l", "right":
 		m.focus = focusFiles
 		return m, m.ensureDiff()
-	case "h", "left", "esc":
+	case "h", "left":
 		m.focus = focusPRs
 		m.convSeenURL = "" // back in the list, the replies count as read
 		return m, nil
@@ -1185,7 +1238,7 @@ func (m model) keyFiles(key string) (tea.Model, tea.Cmd) {
 		m.clampDiff()
 	case "l", "right", "enter":
 		m.enterDiff()
-	case "h", "left", "esc":
+	case "h", "left":
 		m.enterComments()
 	}
 	return m, nil
@@ -1194,7 +1247,7 @@ func (m model) keyFiles(key string) (tea.Model, tea.Cmd) {
 func (m model) keyDiff(key string) (tea.Model, tea.Cmd) {
 	d := m.selectedDoc()
 	if d == nil || d.total == 0 {
-		if key == "h" || key == "left" || key == "esc" {
+		if key == "h" || key == "left" {
 			m.focus = focusFiles
 		}
 		return m, nil
@@ -1263,7 +1316,8 @@ func (m model) keyDiff(key string) (tea.Model, tea.Cmd) {
 			m.enterComments()
 			pr, _ := m.selectedPR()
 			c := m.convs[pr.URL]
-			_, starts := c.render(m.commentsWidth()-4, ti, m.seenFor(pr.URL))
+			m.unfold(c.Threads[ti])
+			_, starts := m.renderConv(c, m.commentsWidth()-4, ti, m.seenFor(pr.URL))
 			m.convCur, m.convY = ti, starts[ti]
 			return m, nil
 		}
@@ -1281,11 +1335,7 @@ func (m model) keyDiff(key string) (tea.Model, tea.Cmd) {
 	case "0":
 		m.diffX = 0
 	case "esc":
-		if m.visual {
-			m.visual = false
-		} else {
-			m.focus = focusFiles
-		}
+		m.visual = false // outside visual mode esc is handled in handleKey
 	}
 	if m.visual {
 		// A multi-line comment can't leave the hunk it starts in.
@@ -1530,7 +1580,7 @@ func (m model) viewFooter() string {
 	case focusPRs:
 		hints = "j/k move · l comments · space select · * select same title"
 	case focusComments:
-		hints = "j/k thread · enter reply · ctrl+d/u scroll · l files · h back"
+		hints = "j/k thread · enter reply · z/Z fold resolved · ctrl+d/u scroll · l files · h back"
 	case focusFiles:
 		hints = "j/k move · J/K scroll diff · space fold · l diff · h back"
 		if f, _ := m.selectedImage(); f != nil {
@@ -1748,11 +1798,21 @@ func (m model) viewComments(w, h int) string {
 	if focused {
 		cur = m.convCur
 	}
-	all, _ := c.render(w-4, cur, seen)
+	all, _ := m.renderConv(c, w-4, cur, seen)
 	rows := m.listRows()
 	y := max(min(m.convY, len(all)-rows), 0)
 	lines := all[y:min(y+rows, len(all))]
-	title := fmt.Sprintf("Comments (%d thread%s)", len(c.Threads), plural(len(c.Threads)))
+	title := fmt.Sprintf("Comments (%d thread%s", len(c.Threads), plural(len(c.Threads)))
+	resolved := 0
+	for _, t := range c.Threads {
+		if t.Resolved {
+			resolved++
+		}
+	}
+	if resolved > 0 {
+		title += fmt.Sprintf(", %d resolved", resolved)
+	}
+	title += ")"
 	if n := c.unseen(seen); n > 0 {
 		title += " " + newStyle.Render(fmt.Sprintf("%d new", n))
 	}
@@ -1943,7 +2003,8 @@ func (m model) viewHelp() string {
 		{"Navigation", ""},
 		{"j / k", "move down / up (line cursor in diff)"},
 		{"l / enter", "go deeper: PRs → comments → files → diff (in diff: pan right)"},
-		{"h / esc", "go back (in diff: pan left first, then back)"},
+		{"h", "go back (in diff: pan left first, then back)"},
+		{"esc", "back to the PR list"},
 		{"gg / G", "top / bottom"},
 		{"ctrl+d / ctrl+u", "half page down / up"},
 		{"space", "fold / unfold directory (files)"},
@@ -1959,6 +2020,7 @@ func (m model) viewHelp() string {
 		{"x", "request changes"},
 		{"R", "request reviewers (people, teams, Copilot)"},
 		{"enter", "reply to the selected thread (comments)"},
+		{"z / Z", "unfold / fold the selected resolved thread, or all of them (comments)"},
 		{"space / *", "select PR / all PRs with the same title"},
 		{"esc", "clear selection (a/c/x then act on all selected)"},
 		{"", ""},

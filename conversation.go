@@ -251,8 +251,9 @@ func wrapBody(body string, width int) []string {
 }
 
 // render lays out every thread; starts holds each thread's first line. The
-// selected thread gets a bar down its left side.
-func (c *conversation) render(width, cur int, seen time.Time) (lines []string, starts []int) {
+// selected thread gets a bar down its left side. Threads for which folded
+// returns true show as a single summary line.
+func (c *conversation) render(width, cur int, seen time.Time, folded func(thread) bool) (lines []string, starts []int) {
 	for ti, t := range c.Threads {
 		starts = append(starts, len(lines))
 		var tl []string
@@ -269,8 +270,30 @@ func (c *conversation) render(width, cur int, seen time.Time) (lines []string, s
 		if t.Outdated {
 			tags += dimStyle.Render(" · outdated")
 		}
-		tl = append(tl, hunkStyle.Bold(true).Render(ansi.Truncate(title, width-2, "…"))+tags)
-		if t.DiffHunk != "" {
+		fold := folded != nil && folded(t)
+		replies := c.isReply(t)
+		titleW := width - 2
+		if t.Resolved {
+			// The arrow marks threads z can fold and unfold.
+			arrow := map[bool]string{true: "▸ ", false: "▾ "}[fold]
+			title, titleW = arrow+title, width
+		}
+		if fold {
+			tags += dimStyle.Render(fmt.Sprintf(" · %d comment%s", len(t.Comments), plural(len(t.Comments))))
+			n := 0
+			for i, r := range replies {
+				if r && t.Comments[i].CreatedAt.After(seen) {
+					n++
+				}
+			}
+			if n > 0 {
+				tags += " " + newStyle.Render(fmt.Sprintf("%d NEW", n))
+			}
+			tl = append(tl, dimStyle.Render(ansi.Truncate(title, titleW, "…"))+tags)
+		} else {
+			tl = append(tl, hunkStyle.Bold(true).Render(ansi.Truncate(title, titleW, "…"))+tags)
+		}
+		if t.DiffHunk != "" && !fold {
 			hunk := strings.Split(strings.TrimRight(t.DiffHunk, "\n"), "\n")
 			for _, l := range hunk[max(len(hunk)-3, 0):] {
 				l = ansi.Truncate(strings.ReplaceAll(l, "\t", "    "), width-4, "…")
@@ -285,8 +308,11 @@ func (c *conversation) render(width, cur int, seen time.Time) (lines []string, s
 				tl = append(tl, "  "+l)
 			}
 		}
-		replies := c.isReply(t)
-		for i, cm := range t.Comments {
+		comments := t.Comments
+		if fold {
+			comments = nil
+		}
+		for i, cm := range comments {
 			who := cm.Author
 			if who == c.Viewer {
 				who = "you"

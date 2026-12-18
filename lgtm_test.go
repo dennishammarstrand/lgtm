@@ -728,6 +728,17 @@ func TestLineCursorAndCommentTargets(t *testing.T) {
 	if m.cursor != 6 {
 		t.Errorf("j should skip the hunk header, cursor=%d", m.cursor)
 	}
+	key("esc")
+	if m.focus != focusPRs {
+		t.Errorf("esc outside visual mode should jump to the PR list, focus=%d", m.focus)
+	}
+	for _, f := range []focus{focusComments, focusFiles} {
+		m.focus = f
+		key("esc")
+		if m.focus != focusPRs {
+			t.Errorf("esc from pane %d should jump to the PR list, focus=%d", f, m.focus)
+		}
+	}
 
 	s := lineCommentModel(t, true)
 	s.focus = focusDiff
@@ -837,6 +848,57 @@ func TestReviewThreadsShowUnderTheirLineAndOpenOnEnter(t *testing.T) {
 	m = nm.(model)
 	if m.focus != focusComments || m.convCur != 1 {
 		t.Errorf("enter should open that thread in the comments pane: focus=%d thread=%d", m.focus, m.convCur)
+	}
+}
+
+func TestResolvedThreadsFoldInTheCommentsPane(t *testing.T) {
+	m := lineCommentModel(t, false)
+	m.convs = map[string]*conversation{"u": {Viewer: "me", Threads: []thread{
+		{ID: "T1", Path: "src/a.go", Side: "RIGHT", Line: 2, Resolved: true, Comments: []comment{
+			{Author: "oden", Body: "resolved body"}, {Author: "me", Body: "fixed"},
+		}},
+		{ID: "T2", Path: "src/a.go", Line: 3, Comments: []comment{{Author: "anna", Body: "open body"}}},
+	}}}
+	m.focus, m.convCur = focusComments, 0
+	key := func(k string) {
+		nm, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
+		m = nm.(model)
+	}
+	view := func() string { return ansi.Strip(m.View()) }
+
+	v := view()
+	if strings.Contains(v, "resolved body") || !strings.Contains(v, "▸ src/a.go:2 · ✓ resolved · 2 comments") {
+		t.Errorf("a resolved thread should fold to one line:\n%s", v)
+	}
+	if !strings.Contains(v, "open body") || !strings.Contains(v, "2 threads, 1 resolved") {
+		t.Errorf("open threads stay unfolded and the title counts resolved ones:\n%s", v)
+	}
+	key("z")
+	if v := view(); !strings.Contains(v, "resolved body") || !strings.Contains(v, "▾ src/a.go:2") {
+		t.Errorf("z should unfold the selected resolved thread:\n%s", v)
+	}
+	key("z")
+	if strings.Contains(view(), "resolved body") {
+		t.Error("z again should fold it")
+	}
+	key("Z")
+	if !strings.Contains(view(), "resolved body") {
+		t.Error("Z should unfold every resolved thread")
+	}
+	key("z")
+	if strings.Contains(view(), "resolved body") {
+		t.Error("z should fold one thread after Z")
+	}
+	key("Z")
+	if strings.Contains(view(), "resolved body") {
+		t.Error("Z again should fold them all")
+	}
+
+	m.focus, m.cursor = focusDiff, 3 // "+var x = 2", T1's line
+	nm, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = nm.(model)
+	if m.focus != focusComments || m.convCur != 0 || !strings.Contains(view(), "resolved body") {
+		t.Errorf("opening a resolved thread from the diff should unfold it: focus=%d thread=%d", m.focus, m.convCur)
 	}
 }
 

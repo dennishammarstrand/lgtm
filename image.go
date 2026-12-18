@@ -623,7 +623,7 @@ func (m model) imageKey(key string, f *FileDiff, k string) (tea.Model, tea.Cmd, 
 		return m, nil, false
 	}
 	switch key {
-	case "J", "K", "h", "left", "esc":
+	case "J", "K", "h", "left":
 		return m, nil, false
 	}
 	return m, nil, true // line keys don't apply to a picture
