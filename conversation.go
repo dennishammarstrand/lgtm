@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -250,6 +251,70 @@ func wrapBody(body string, width int) []string {
 	return wrapped
 }
 
+// span is a piece of text in one style, for wrapSpans.
+type span struct {
+	text  string
+	style lipgloss.Style
+}
+
+// wrapSpans wraps differently styled pieces as one paragraph. The text is wrapped
+// plain and styled line by line afterwards, so every line carries its own colours.
+func wrapSpans(width int, breakpoints string, spans ...span) []string {
+	var plain strings.Builder
+	var owner []int // the span of each non-space rune, in order
+	for i, s := range spans {
+		plain.WriteString(s.text)
+		for _, r := range s.text {
+			if !unicode.IsSpace(r) {
+				owner = append(owner, i)
+			}
+		}
+	}
+	var out []string
+	k := 0
+	for _, line := range strings.Split(ansi.Wrap(plain.String(), max(width, 10), breakpoints), "\n") {
+		var b strings.Builder
+		var run []rune
+		cur := -1
+		for _, r := range line {
+			at := max(cur, 0)
+			if !unicode.IsSpace(r) && k < len(owner) {
+				at = owner[k]
+				k++
+			}
+			if at != cur && len(run) > 0 {
+				b.WriteString(spans[cur].style.Render(string(run)))
+				run = run[:0]
+			}
+			cur = at
+			run = append(run, r)
+		}
+		if len(run) > 0 {
+			b.WriteString(spans[cur].style.Render(string(run)))
+		}
+		out = append(out, b.String())
+	}
+	return out
+}
+
+// wrapCode breaks a line of code into pieces of at most width cells. Later pieces
+// are indented like the code (past the +/- sign), as an editor's soft wrap does.
+func wrapCode(s string, width int) []string {
+	width = max(width, 4)
+	first, _, _ := strings.Cut(ansi.Hardwrap(s, width, true), "\n")
+	out := []string{first}
+	if !strings.HasPrefix(s, first) || len(first) == len(s) {
+		return out
+	}
+	rest := s[len(first):]
+	body := s[min(1, len(s)):]
+	indent := min(1+len(body)-len(strings.TrimLeft(body, " ")), width/2)
+	for _, l := range strings.Split(ansi.Hardwrap(rest, width-indent, true), "\n") {
+		out = append(out, strings.Repeat(" ", indent)+l)
+	}
+	return out
+}
+
 // render lays out every thread; starts holds each thread's first line. The
 // selected thread gets a bar down its left side. Threads for which folded
 // returns true show as a single summary line.
@@ -265,21 +330,22 @@ func (c *conversation) render(width, cur int, seen time.Time, folded func(thread
 			}
 		}
 		if t.Resolved {
-			tags += dimStyle.Render(" · ✓ resolved")
+			tags += " · ✓ resolved"
 		}
 		if t.Outdated {
-			tags += dimStyle.Render(" · outdated")
+			tags += " · outdated"
 		}
 		fold := folded != nil && folded(t)
 		replies := c.isReply(t)
-		titleW := width - 2
+		titleStyle := hunkStyle.Bold(true)
 		if t.Resolved {
 			// The arrow marks threads z can fold and unfold.
-			arrow := map[bool]string{true: "▸ ", false: "▾ "}[fold]
-			title, titleW = arrow+title, width
+			title = map[bool]string{true: "▸ ", false: "▾ "}[fold] + title
 		}
+		head := []span{{title, titleStyle}, {tags, dimStyle}}
 		if fold {
-			tags += dimStyle.Render(fmt.Sprintf(" · %d comment%s", len(t.Comments), plural(len(t.Comments))))
+			head[0].style = dimStyle
+			head = append(head, span{fmt.Sprintf(" · %d comment%s", len(t.Comments), plural(len(t.Comments))), dimStyle})
 			n := 0
 			for i, r := range replies {
 				if r && t.Comments[i].CreatedAt.After(seen) {
@@ -287,25 +353,23 @@ func (c *conversation) render(width, cur int, seen time.Time, folded func(thread
 				}
 			}
 			if n > 0 {
-				tags += " " + newStyle.Render(fmt.Sprintf("%d NEW", n))
+				head = append(head, span{" ", lipgloss.NewStyle()}, span{fmt.Sprintf("%d NEW", n), newStyle})
 			}
-			tl = append(tl, dimStyle.Render(ansi.Truncate(title, titleW, "…"))+tags)
-		} else {
-			tl = append(tl, hunkStyle.Bold(true).Render(ansi.Truncate(title, titleW, "…"))+tags)
 		}
+		tl = append(tl, wrapSpans(width-2, "/", head...)...)
 		if t.DiffHunk != "" && !fold {
 			hunk := strings.Split(strings.TrimRight(t.DiffHunk, "\n"), "\n")
 			for _, l := range hunk[max(len(hunk)-3, 0):] {
-				l = ansi.Truncate(strings.ReplaceAll(l, "\t", "    "), width-4, "…")
+				st := dimStyle
 				switch lineKind(l) {
 				case '+':
-					l = addStyle.Render(l)
+					st = addStyle
 				case '-':
-					l = delStyle.Render(l)
-				default:
-					l = dimStyle.Render(l)
+					st = delStyle
 				}
-				tl = append(tl, "  "+l)
+				for _, part := range wrapCode(strings.ReplaceAll(l, "\t", "    "), width-4) {
+					tl = append(tl, "  "+st.Render(part))
+				}
 			}
 		}
 		comments := t.Comments

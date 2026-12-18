@@ -1383,3 +1383,37 @@ func TestCommentsPaneWidensWhenFocused(t *testing.T) {
 		t.Errorf("focused comments should split 50/50, got %d | %d", prW, m.commentsWidth())
 	}
 }
+
+func TestCommentThreadsWrapInsteadOfCutting(t *testing.T) {
+	path := "src/Stratsys.Scorecards/Nodes/Service/ReportActions/ReportNode/ReportActionModelBuilder.cs"
+	code := "+\tif (action.ShouldBeCommentedWithinNumberOfDaysBeforeDeadline(user) && !action.HasCommentInCurrentPeriod)"
+	c := &conversation{Viewer: "me", Threads: []thread{
+		{ID: "T1", Path: path, Line: 74, Outdated: true, DiffHunk: "@@ -1 +1 @@\n" + code,
+			Comments: []comment{{Author: "anna", Body: "ok"}}},
+		{ID: "T2", Path: path, Line: 43, Resolved: true, Comments: []comment{{Author: "anna", Body: "x"}}},
+	}}
+	const width = 40
+	lines, _ := c.render(width, 0, time.Time{}, func(t thread) bool { return t.Resolved })
+	var text strings.Builder
+	for _, l := range lines {
+		if w := ansi.StringWidth(l); w > width {
+			t.Errorf("line wider than %d (%d): %q", width, w, ansi.Strip(l))
+		}
+		s := strings.TrimSpace(ansi.Strip(l))
+		s = strings.TrimPrefix(s, "▌")
+		text.WriteString(strings.TrimSpace(s))
+	}
+	if got := wrapCode("+        call(aVeryLongArgumentName, another)", 24); len(got) < 2 || !strings.HasPrefix(got[1], strings.Repeat(" ", 9)) {
+		t.Errorf("wrapped code should continue at its indentation, got %q", got)
+	}
+	got := text.String()
+	for _, want := range []string{
+		path + ":74·outdated",
+		strings.ReplaceAll(strings.ReplaceAll(code, "\t", ""), " ", ""),
+		"▸" + path + ":43·✓resolved·1comment",
+	} {
+		if !strings.Contains(strings.ReplaceAll(got, " ", ""), strings.ReplaceAll(want, " ", "")) {
+			t.Errorf("text lost when wrapping, want %q in\n%s", want, got)
+		}
+	}
+}
