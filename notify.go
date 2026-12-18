@@ -95,7 +95,8 @@ func reconcile(prs []PR) ([]PR, *state, error) {
 		current[pr.URL] = true
 		if _, ok := st.Notified[pr.URL]; !ok {
 			st.Notified[pr.URL] = now
-			if existed {
+			// PRs kept after your review are no new request: you've seen them.
+			if existed && pr.MyReview == "" {
 				fresh = append(fresh, pr)
 			}
 		}

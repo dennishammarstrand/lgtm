@@ -124,7 +124,7 @@ Changed images (PNG, JPEG and GIF, such as Playwright snapshots) are shown as pi
 
 In terminals that support the [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) with Unicode placeholders, such as kitty and Ghostty, the pictures are sharp. Elsewhere they're drawn with half-block characters, two pixels per cell, which is blurry but shows what changed. `images: auto` asks the terminal at startup; set `kitty` or `blocks` to force one (`-images` does the same for one run). Inside tmux, pictures always use half blocks.
 
-GitHub removes the review request as soon as you submit any review, including a comment. lgtm keeps such PRs in the list, marked `💬 commented` or `✗ changes requested`, until you approve them or they are merged or closed. If the author removes you as a reviewer before you've reviewed, the PR is dropped.
+GitHub removes the review request as soon as you submit any review, including a comment. lgtm keeps open PRs you've reviewed in the review requests, marked `💬 commented`, `✗ changes requested` or `↻ review dismissed`, until someone approves them or they are merged or closed. They don't notify again. With the default query this includes PRs you reviewed while lgtm wasn't running. If the author removes you as a reviewer before you've reviewed, the PR is dropped.
 
 ## Notifications
 

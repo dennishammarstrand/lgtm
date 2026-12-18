@@ -90,22 +90,24 @@ func fetchReviewRequests(ctx context.Context, query string) ([]PR, error) {
 	return prs, nil
 }
 
-// fetchWatched returns the PRs requesting your review, plus PRs that did earlier and
-// that you have reviewed without approving. GitHub drops the request as soon as any
-// review (even a comment) is submitted; those PRs stay until approved, merged or closed.
+// fetchWatched returns the PRs requesting your review, plus open PRs you have
+// reviewed that nobody has approved yet. GitHub drops the request as soon as any
+// review (even a comment) is submitted; those PRs stay until approved, merged or
+// closed. They are found among PRs lgtm saw requested before and, with the default
+// query, by searching GitHub, which also catches ones reviewed while lgtm wasn't running.
 func fetchWatched(ctx context.Context, query string) ([]PR, error) {
 	prs, err := fetchReviewRequests(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 	st, _ := loadState()
-	requested := map[string]bool{}
+	seen := map[string]bool{}
 	for _, pr := range prs {
-		requested[pr.URL] = true
+		seen[pr.URL] = true
 	}
 	var missing []string
 	for url := range st.Notified {
-		if !requested[url] {
+		if !seen[url] {
 			missing = append(missing, url)
 		}
 	}
@@ -114,8 +116,22 @@ func fetchWatched(ctx context.Context, query string) ([]PR, error) {
 	if err != nil {
 		return nil, err
 	}
-	sort.SliceStable(kept, func(i, j int) bool { return kept[i].UpdatedAt.After(kept[j].UpdatedAt) })
-	return append(prs, kept...), nil
+	if query == defaultQuery {
+		reviewed, err := fetchReviewed(ctx)
+		if err != nil {
+			return nil, err
+		}
+		kept = append(kept, reviewed...)
+	}
+	var out []PR
+	for _, pr := range kept {
+		if !seen[pr.URL] {
+			seen[pr.URL] = true
+			out = append(out, pr)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
+	return append(prs, out...), nil
 }
 
 type trackedPR struct {
@@ -138,8 +154,55 @@ const trackedFields = `number title url isDraft createdAt updatedAt state
 	author { login } repository { nameWithOwner } viewerLatestReview { state }
 	latestOpinionatedReviews(first: 100) { nodes { state author { login } } }`
 
-// fetchStillPending keeps the given PRs that are open, reviewed by you, and not
-// approved by you. PRs you never reviewed (the request was removed) are dropped.
+// stillPending reports whether a PR stays in the list: open, reviewed by you and
+// approved by nobody. It sets MyReview to your latest review state.
+func (t *trackedPR) stillPending() bool {
+	if t == nil || t.State != "OPEN" || t.ViewerLatestReview == nil {
+		return false
+	}
+	for _, r := range t.LatestOpinionatedReviews.Nodes {
+		if r.State == "APPROVED" {
+			return false
+		}
+	}
+	t.PR.MyReview = t.ViewerLatestReview.State
+	return true
+}
+
+const reviewedPRQuery = `query {
+  search(query: "is:pr is:open reviewed-by:@me -author:@me archived:false", type: ISSUE, first: 100) {
+    nodes { ... on PullRequest { ` + trackedFields + ` } }
+  }
+}`
+
+// fetchReviewed returns open PRs by others that you have reviewed and nobody has
+// approved.
+func fetchReviewed(ctx context.Context) ([]PR, error) {
+	out, err := gh(ctx, "api", "graphql", "-f", "query="+reviewedPRQuery)
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Data struct {
+			Search struct {
+				Nodes []*trackedPR `json:"nodes"`
+			} `json:"search"`
+		} `json:"data"`
+	}
+	if err := decodeGitHub(out, &resp); err != nil {
+		return nil, fmt.Errorf("parse gh output: %w", err)
+	}
+	var prs []PR
+	for _, t := range resp.Data.Search.Nodes {
+		if t != nil && t.URL != "" && t.stillPending() {
+			prs = append(prs, t.PR)
+		}
+	}
+	return prs, nil
+}
+
+// fetchStillPending keeps the given PRs that are still pending (see stillPending).
+// PRs you never reviewed (the request was removed) are dropped.
 func fetchStillPending(ctx context.Context, urls []string) ([]PR, error) {
 	var kept []PR
 	for start := 0; start < len(urls); start += 50 {
@@ -151,7 +214,7 @@ func fetchStillPending(ctx context.Context, urls []string) ([]PR, error) {
 			fields = append(fields, fmt.Sprintf("p%d: resource(url: $u%d) { ...pr }", i, i))
 			args = append(args, "-f", fmt.Sprintf("u%d=%s", i, u))
 		}
-		q := fmt.Sprintf("query(%s) { viewer { login } %s } fragment pr on PullRequest { %s }",
+		q := fmt.Sprintf("query(%s) { %s } fragment pr on PullRequest { %s }",
 			strings.Join(params, ", "), strings.Join(fields, " "), trackedFields)
 		out, err := gh(ctx, append(args, "-f", "query="+q)...)
 		if err != nil {
@@ -163,26 +226,12 @@ func fetchStillPending(ctx context.Context, urls []string) ([]PR, error) {
 		if err := decodeGitHub(out, &resp); err != nil {
 			return nil, fmt.Errorf("parse gh output: %w", err)
 		}
-		var viewer struct {
-			Login string `json:"login"`
-		}
-		_ = decodeGitHub(resp.Data["viewer"], &viewer)
 		for i := range chunk {
 			var t *trackedPR
-			if err := decodeGitHub(resp.Data[fmt.Sprintf("p%d", i)], &t); err != nil || t == nil {
+			if err := decodeGitHub(resp.Data[fmt.Sprintf("p%d", i)], &t); err != nil {
 				continue
 			}
-			if t.State != "OPEN" || t.ViewerLatestReview == nil {
-				continue
-			}
-			approved := false
-			for _, r := range t.LatestOpinionatedReviews.Nodes {
-				if r.Author.Login == viewer.Login && r.State == "APPROVED" {
-					approved = true
-				}
-			}
-			if !approved {
-				t.PR.MyReview = t.ViewerLatestReview.State
+			if t.stillPending() {
 				kept = append(kept, t.PR)
 			}
 		}

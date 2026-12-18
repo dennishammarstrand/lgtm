@@ -1758,6 +1758,8 @@ func (m model) viewPRs(w, h int) string {
 			meta += " · 💬 commented"
 		case "CHANGES_REQUESTED":
 			meta += " · ✗ changes requested"
+		case "DISMISSED":
+			meta += " · ↻ review dismissed"
 		case "":
 		default:
 			meta += " · reviewed"

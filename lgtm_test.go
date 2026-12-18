@@ -983,6 +983,42 @@ func TestReconcileNotifiesOnlyNewPRsAfterFirstRun(t *testing.T) {
 	if len(fresh) != 1 || fresh[0].URL != "b" {
 		t.Fatalf("re-requested PR should notify again, got %v", fresh)
 	}
+
+	reviewed := pr("d")
+	reviewed.MyReview = "COMMENTED"
+	if fresh, _, _ = reconcile([]PR{pr("a"), pr("b"), pr("c"), reviewed}); len(fresh) != 0 {
+		t.Errorf("a PR you already reviewed must not notify as a new request, got %v", fresh)
+	}
+}
+
+func TestReviewedPRsStayUntilAnyoneApproves(t *testing.T) {
+	var resp struct {
+		Data struct {
+			Search struct {
+				Nodes []*trackedPR `json:"nodes"`
+			} `json:"search"`
+		} `json:"data"`
+	}
+	raw := `{"data":{"search":{"nodes":[
+	  {"url":"commented","state":"OPEN","viewerLatestReview":{"state":"COMMENTED"},
+	   "latestOpinionatedReviews":{"nodes":[{"state":"CHANGES_REQUESTED","author":{"login":"anna"}}]}},
+	  {"url":"approved-by-other","state":"OPEN","viewerLatestReview":{"state":"COMMENTED"},
+	   "latestOpinionatedReviews":{"nodes":[{"state":"APPROVED","author":{"login":"anna"}}]}},
+	  {"url":"merged","state":"MERGED","viewerLatestReview":{"state":"COMMENTED"}},
+	  {"url":"never-reviewed","state":"OPEN"},
+	  null]}}}`
+	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, tp := range resp.Data.Search.Nodes {
+		if tp.stillPending() {
+			kept = append(kept, tp.URL+"="+tp.MyReview)
+		}
+	}
+	if strings.Join(kept, " ") != "commented=COMMENTED" {
+		t.Errorf("only open, reviewed and unapproved PRs stay, got %v", kept)
+	}
 }
 
 func TestGitHubTextCantSendEscapeSequences(t *testing.T) {
