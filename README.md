@@ -31,7 +31,7 @@ For Windows, macOS or Linux, you can download a binary release [here](https://gi
 
 ### Updating
 
-lgtm checks for a new release once a day and shows `↑ v0.2.0 available` in the header when there is one. Press `U` to update: lgtm asks first, then runs `brew upgrade lgtm` or `go install …@latest` and restarts itself. Scoop can't update a running app, so on Windows it tells you to quit and run `scoop update lgtm`; for a downloaded binary it opens the release page. Or update with the tool you installed it with:
+lgtm checks for a new release once a day and shows `↑ v0.2.0 available` in the header when there is one. Press `U` to update (if the daily check hasn't seen a new release yet, `U` checks right away): lgtm asks first, then runs `brew upgrade lgtm` or `go install …@latest` and restarts itself. Scoop can't update a running app, so on Windows it tells you to quit and run `scoop update lgtm`; for a downloaded binary it opens the release page. Or update with the tool you installed it with:
 
 | Installed with | Update with |
 | --- | --- |

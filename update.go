@@ -41,22 +41,45 @@ func updateAvailable(current, latest string) bool {
 	return current != "" && semver.IsValid(latest) && semver.Compare(latest, current) > 0
 }
 
+// latestRelease asks GitHub for the newest release tag; a variable so tests can
+// replace it.
+var latestRelease = func(ctx context.Context) (string, error) {
+	out, err := gh(ctx, "api", "repos/"+releasesRepo+"/releases/latest", "--jq", ".tag_name")
+	return strings.TrimSpace(string(out)), err
+}
+
 // checkVersion asks GitHub for the latest release, at most once a day.
 func (m *model) checkVersion() tea.Cmd {
 	if releaseVersion() == "" || m.versionChecking || time.Since(m.versionChecked) < versionCheckEvery {
 		return nil
 	}
+	return m.fetchVersion()
+}
+
+func (m *model) fetchVersion() tea.Cmd {
 	m.versionChecking = true
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		out, err := gh(ctx, "api", "repos/"+releasesRepo+"/releases/latest", "--jq", ".tag_name")
-		return versionMsg{latest: strings.TrimSpace(string(out)), err: err}
+		latest, err := latestRelease(ctx)
+		return versionMsg{latest: latest, err: err}
 	}
 }
 
 func (m model) applyVersion(msg versionMsg) model {
 	m.versionChecking, m.versionChecked = false, time.Now() // failures also wait a day
+	if m.updateOnCheck {
+		// U found no update in the cache and asked again: answer it now.
+		m.updateOnCheck = false
+		switch {
+		case msg.err != nil:
+			m.setStatus("Couldn't check for updates: "+msg.err.Error(), true)
+		case updateAvailable(releaseVersion(), msg.latest):
+			m.confirmUpdate, m.status = true, ""
+		default:
+			m.setStatus("lgtm "+versionLabel()+" is the latest version", false)
+		}
+	}
 	if msg.err != nil {
 		return m
 	}
@@ -123,14 +146,23 @@ var currentUpdater = func() updater {
 	return detectUpdater(exe)
 }
 
-// startUpdate is the U key: it asks before doing anything.
+// startUpdate is the U key: it asks before doing anything. The daily check may
+// be up to a day old, so when it knows of no update U asks GitHub again first.
 func (m model) startUpdate() (model, tea.Cmd) {
-	if !updateAvailable(releaseVersion(), m.latestVersion) {
+	if updateAvailable(releaseVersion(), m.latestVersion) {
+		m.confirmUpdate = true
+		return m, nil
+	}
+	if releaseVersion() == "" {
 		m.setStatus("lgtm "+versionLabel()+" is the latest version", false)
 		return m, nil
 	}
-	m.confirmUpdate = true
-	return m, nil
+	m.updateOnCheck = true
+	m.setStatus("Checking for updates…", false)
+	if m.versionChecking {
+		return m, nil // the check already running answers
+	}
+	return m, m.fetchVersion()
 }
 
 // confirmUpdatePrompt is shown in the footer while waiting for y.

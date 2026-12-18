@@ -126,6 +126,7 @@ type model struct {
 	latestVersion   string
 	versionChecked  time.Time
 	versionChecking bool
+	updateOnCheck   bool     // U is waiting for a fresh version check
 	confirmUpdate   bool     // waiting for y after U
 	runAfterQuit    []string // update command main runs once the TUI has exited
 }

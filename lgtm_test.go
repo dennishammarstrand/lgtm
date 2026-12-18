@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -1080,6 +1081,40 @@ func TestUpdateFromTheApp(t *testing.T) {
 	key("y")
 	if m.runAfterQuit != nil {
 		t.Error("lgtm can't run Scoop's update itself")
+	}
+
+	// A stale daily check: U asks GitHub again instead of saying it's the latest.
+	defer func(f func(context.Context) (string, error)) { latestRelease = f }(latestRelease)
+	currentUpdater = func() updater { return detectUpdater("/opt/homebrew/Caskroom/lgtm/0.2.1/lgtm") }
+	for _, tc := range []struct {
+		latest  string
+		confirm bool
+		status  string
+	}{
+		{"v0.4.0", true, ""},
+		{"v0.2.1", false, "lgtm v0.2.1 is the latest version"},
+	} {
+		latestRelease = func(context.Context) (string, error) { return tc.latest, nil }
+		m.latestVersion, m.versionChecked, m.confirmUpdate = "v0.2.1", time.Now(), false
+		cmd := key("U")
+		if cmd == nil || m.status != "Checking for updates…" {
+			t.Fatalf("U without a known update should check now, status %q", m.status)
+		}
+		msg := cmd()
+		if b, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range b {
+				if c != nil {
+					if vm, ok := c().(versionMsg); ok {
+						msg = vm
+					}
+				}
+			}
+		}
+		nm, _ := m.Update(msg)
+		m = nm.(model)
+		if m.confirmUpdate != tc.confirm || m.status != tc.status || m.latestVersion != tc.latest {
+			t.Errorf("latest %s: confirm=%v status=%q cached=%s", tc.latest, m.confirmUpdate, m.status, m.latestVersion)
+		}
 	}
 }
 
